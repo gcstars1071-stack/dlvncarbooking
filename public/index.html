@@ -757,7 +757,7 @@ function renderMonth(){
   document.getElementById("nextM").onclick=()=>{state.cursor=new Date(y,m+1,1);render();};
   document.getElementById("todayBtn").onclick=()=>{state.cursor=startOfMonth(new Date());render();};
   const applyB=document.getElementById("applyBtn");
-  if(applyB) applyB.onclick=()=>openModal(todayStr,"09:00");
+  if(applyB) applyB.onclick=()=>openModal(todayStr,nextSlot());
   document.querySelectorAll(".cell").forEach(c=>c.onclick=()=>{
     state.selDate=c.dataset.date; state.view="day"; render();
   });
@@ -766,6 +766,12 @@ function renderMonth(){
 /* ---------------- day view ---------------- */
 const ROW_H=46, DAY_START=6, DAY_END=23;
 function hourOf(tp){ return parseInt(tp,10) + (parseInt(tp.slice(3),10)||0)/60; }
+// next bookable 15-min slot from now (today); outside the window → open time
+function nextSlot(){
+  const now=new Date(); let m=Math.ceil((now.getHours()*60+now.getMinutes())/15)*15;
+  if(m<DAY_START*60 || m>(DAY_END-1)*60) m=DAY_START*60;
+  return minToTime(m);
+}
 function renderDay(){
   const ds=state.selDate;
   const dLabel=new Intl.DateTimeFormat(I18N[state.lang].locale,{weekday:"long",month:"long",day:"numeric"}).format(new Date(ds+"T00:00"));
@@ -821,7 +827,7 @@ function renderDay(){
   `;
   document.getElementById("backBtn").onclick=()=>{state.view="month";render();};
   const addB=document.getElementById("addBtn");
-  if(addB) addB.onclick=()=>openModal(ds,"09:00");
+  if(addB) addB.onclick=()=>openModal(ds, ds===fmtDate(new Date())?nextSlot():minToTime(DAY_START*60));
   if(P("calCreate")) app.querySelectorAll(".cellbg").forEach(b=>b.onclick=()=>openModal(ds,b.dataset.time));
   app.querySelectorAll(".evt").forEach(el=>el.onclick=()=>{
     const r=state.data.reservations.find(x=>x.id===el.dataset.id);
