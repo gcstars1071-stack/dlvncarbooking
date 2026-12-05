@@ -12,6 +12,7 @@
     --own-bg:#e6f1fb; --own-tx:#0c447c; --own-bd:#85b7eb;
     --xanh-bg:#e1f5ee; --xanh-tx:#0f6e56; --xanh-bd:#5dcaa5;
     --rent-bg:#faeeda; --rent-tx:#854f0b; --rent-bd:#ef9f27;
+    --truck-bg:#efe7fb; --truck-tx:#5a3a9c; --truck-bd:#a88ee0;
     --danger:#a32d2d; --danger-bg:#fcebeb; --success:#0f6e56; --warn:#854f0b;
     --radius:8px;
   }
@@ -23,6 +24,7 @@
       --own-bg:#0c2743; --own-tx:#b5d4f4; --own-bd:#185fa5;
       --xanh-bg:#0c3329; --xanh-tx:#9fe1cb; --xanh-bd:#0f6e56;
       --rent-bg:#3a2a0c; --rent-tx:#fac775; --rent-bd:#854f0b;
+      --truck-bg:#2a1f45; --truck-tx:#cdb6f5; --truck-bd:#6f52b0;
       --danger:#e88c8c; --danger-bg:#3a1414; --success:#5dcaa5; --warn:#eab35b;
     }
   }
@@ -78,6 +80,7 @@
   .tag.own{background:var(--own-bg);color:var(--own-tx);border-color:var(--own-bd);}
   .tag.xanh{background:var(--xanh-bg);color:var(--xanh-tx);border-color:var(--xanh-bd);}
   .tag.rent{background:var(--rent-bg);color:var(--rent-tx);border-color:var(--rent-bd);}
+  .tag.truck{background:var(--truck-bg);color:var(--truck-tx);border-color:var(--truck-bd);}
   .tag.pending{border-style:dashed;opacity:.75;}
 
   /* day view (timeline) */
@@ -93,6 +96,7 @@
   .evt.own{background:var(--own-bg);color:var(--own-tx);border-color:var(--own-bd);}
   .evt.xanh{background:var(--xanh-bg);color:var(--xanh-tx);border-color:var(--xanh-bd);}
   .evt.rent{background:var(--rent-bg);color:var(--rent-tx);border-color:var(--rent-bd);}
+  .evt.truck{background:var(--truck-bg);color:var(--truck-tx);border-color:var(--truck-bd);}
   .evt.pending{border-style:dashed;opacity:.55;}
   .tag.pending{opacity:.55;}
   .evt b{font-weight:600;}
@@ -208,6 +212,7 @@ const I18N = {
     f_passengers:"Passenger", addPassenger:"Add passenger",
     truckBooking:"Truck Booking", newTruck:"New truck booking", editTruck:"Edit truck booking",
     f_project:"Project Number", f_dnote:"Delivery Note Number", v_general:"General", v_cargo:"Cargo",
+    fltAll:"All", fltCar:"🚗 Cars", fltTruck:"🚚 Trucks",
     f_place:"Destination", f_note:"Details", addDest:"Add destination", roundTrip:"Round trip", save:"Save", cancel:"Cancel", saved:"Saved",
     adminNote:"Admin note", adminNote_ph:"Visible to admins only",
     t_own:"Company car", t_xanh:"Xanh SM", t_rent:"Rent car",
@@ -233,6 +238,7 @@ const I18N = {
     err_user:"Enter a user name.", err_time:"End time must be after start.",
     err_transport:"Select a transport option.", err_vehicle:"Select a vehicle.",
     err_place:"Enter a destination (To).",
+    err_project:"Enter the Project Number.", err_dnote:"Enter the Delivery Note Number.",
     err_vname:"Enter a vehicle name.", err_block:"Enter valid from/to times.",
     err_novehicletime:"No free time for this vehicle on this day.",
     warn_adjusted:"Vehicle already booked — time moved to {t}. Review and save.",
@@ -278,6 +284,7 @@ const I18N = {
     f_passengers:"Người đi cùng", addPassenger:"Thêm người",
     truckBooking:"Đặt xe tải", newTruck:"Đặt xe tải mới", editTruck:"Sửa đặt xe tải",
     f_project:"Số dự án", f_dnote:"Số phiếu giao hàng", v_general:"Thường", v_cargo:"Hàng hóa",
+    fltAll:"Tất cả", fltCar:"🚗 Xe con", fltTruck:"🚚 Xe tải",
     f_place:"Điểm đến", f_note:"Nội dung", addDest:"Thêm điểm đến", roundTrip:"Khứ hồi", save:"Lưu", cancel:"Hủy", saved:"Đã lưu",
     adminNote:"Ghi chú (quản trị)", adminNote_ph:"Chỉ quản trị viên xem được",
     t_own:"Xe công ty", t_xanh:"Xanh SM", t_rent:"Xe thuê",
@@ -303,6 +310,7 @@ const I18N = {
     err_user:"Nhập tên người dùng.", err_time:"Giờ kết thúc phải sau giờ bắt đầu.",
     err_transport:"Chọn phương tiện.", err_vehicle:"Chọn xe.",
     err_place:"Nhập điểm đến (Đến).",
+    err_project:"Nhập Số dự án.", err_dnote:"Nhập Số phiếu giao hàng.",
     err_vname:"Nhập tên xe.", err_block:"Nhập thời gian hợp lệ.",
     err_novehicletime:"Xe không còn thời gian trống trong ngày này.",
     warn_adjusted:"Xe đã được đặt — đã đổi giờ thành {t}. Kiểm tra và lưu.",
@@ -513,13 +521,30 @@ function isAdmin(){ return !!(state.user && state.user.isAdmin); }
 function canSeeDetails(){ return P("seeDetails"); }
 function vehicleById(id){ return state.data.vehicles.find(v=>v.id===id); }
 
+function kindOf(r){ return r.kind==="truck"?"truck":"car"; }
+function kindMatch(r){ const f=state.kindFilter||"all"; return f==="all"||kindOf(r)===f; }
 function visibleReservations(dateStr){
   return state.data.reservations.filter(r=>{
     if(r.date!==dateStr) return false;
     if(r.status==="rejected"||r.status==="cancelled") return false;
+    if(!kindMatch(r)) return false;
     return true; // pending shows too (dimmed via .pending); details still gated by canSeeDetails()
   }).sort((a,b)=>a.startTime.localeCompare(b.startTime));
 }
+// calendar-tag color class: trucks get a dedicated color; cars keep own/xanh/rent
+function evtClass(r){ return r.kind==="truck" ? "truck" : r.transportMode; }
+// per-vehicle hue → colored left bar so each assigned vehicle is distinguishable
+function vehHue(id){ let h=0; for(const c of String(id||"")) h=(h*31+c.charCodeAt(0))>>>0; return h%360; }
+function vehBar(r){ return (r.transportMode==="own"&&r.vehicleId&&r.vehicleId!=="REQUEST")
+  ? `border-left:4px solid hsl(${vehHue(r.vehicleId)},60%,45%);` : ""; }
+// 3-way Cars/Trucks filter toggle (shared by calendar + reports)
+function filterToggle(){
+  const f=state.kindFilter||"all";
+  const on="border-color:var(--accent);color:var(--accent-tx);background:var(--accent-bg)";
+  const b=(k,lbl)=>`<button class="ghost fltBtn" data-flt="${k}" style="${f===k?on:""}">${esc(lbl)}</button>`;
+  return `<div class="row" style="gap:4px">${b("all",t("fltAll"))}${b("car",t("fltCar"))}${b("truck",t("fltTruck"))}</div>`;
+}
+function wireFilter(){ document.querySelectorAll(".fltBtn").forEach(b=>b.onclick=()=>{ state.kindFilter=b.dataset.flt; render(); }); }
 function transportLabel(r){
   const mark = r.kind==="truck" ? "🚚 " : "";
   if(r.transportMode==="own"){
@@ -736,7 +761,7 @@ function renderMonth(){
     const isToday=ds===todayStr;
     const rs=visibleReservations(ds);
     const tags=rs.slice(0,3).map(r=>
-      `<span class="tag ${r.transportMode} ${r.status==='pending'?'pending':''}">${esc(transportLabel(r))}</span>`).join("");
+      `<span class="tag ${evtClass(r)} ${r.status==='pending'?'pending':''}" style="${vehBar(r)}">${esc(transportLabel(r))}</span>`).join("");
     const more=rs.length>3?`<span class="hint">+${rs.length-3}</span>`:"";
     cells+=`<div class="cell ${other?'other':''} ${isToday?'today':''}" data-date="${ds}">
       <div class="dnum">${d.getDate()}</div>${tags}${more}</div>`;
@@ -761,6 +786,7 @@ function renderMonth(){
       ${P("calCreate")?`<div class="row" style="gap:6px"><button id="applyBtn" class="primary">${esc(t("newResv"))}</button>
         <button id="truckBtn">${esc(t("truckBooking"))}</button></div>`:""}
     </div>
+    <div class="row" style="margin:2px 0 10px">${filterToggle()}</div>
     <div class="grid7" style="margin-bottom:6px">${dow}</div>
     <div class="grid7">${cells}</div>
     ${!canSeeDetails()?`<p class="hint" style="margin-top:10px">${esc(t("hiddenNote"))}</p>`:""}
@@ -772,6 +798,7 @@ function renderMonth(){
   document.getElementById("prevM").onclick=()=>{state.cursor=new Date(y,m-1,1);render();};
   document.getElementById("nextM").onclick=()=>{state.cursor=new Date(y,m+1,1);render();};
   document.getElementById("todayBtn").onclick=()=>{state.cursor=startOfMonth(new Date());render();};
+  wireFilter();
   const applyB=document.getElementById("applyBtn");
   if(applyB) applyB.onclick=()=>openModal(todayStr,nextSlot(),null,"car");
   const truckB=document.getElementById("truckBtn");
@@ -825,8 +852,8 @@ function renderDay(){
     const top=(ev.s-DAY_START)*ROW_H+2;
     const height=(ev.e-ev.s)*ROW_H-4;
     const w=100/ev.ncols, left=ev.col*w;
-    return `<div class="evt ${ev.r.transportMode} ${ev.r.status==='pending'?'pending':''}" data-id="${ev.r.id}"
-      style="top:${top}px;height:${height}px;left:calc(${left}% + 2px);width:calc(${w}% - 4px)">
+    return `<div class="evt ${evtClass(ev.r)} ${ev.r.status==='pending'?'pending':''}" data-id="${ev.r.id}"
+      style="top:${top}px;height:${height}px;left:calc(${left}% + 2px);width:calc(${w}% - 4px);${vehBar(ev.r)}">
       ${evtInner(ev.r)}</div>`;
   }).join("");
 
@@ -838,6 +865,7 @@ function renderDay(){
       ${P("calCreate")?`<div class="row" style="gap:6px"><button id="addBtn" class="primary">${esc(t("newResv"))}</button>
         <button id="addTruckBtn">${esc(t("truckBooking"))}</button></div>`:""}
     </div>
+    <div class="row" style="margin:2px 0 10px">${filterToggle()}</div>
     <div class="timeline" style="height:${totalH}px">
       <div class="rows">${rows}</div>
       <div class="events">${evHtml}</div>
@@ -845,6 +873,7 @@ function renderDay(){
     ${!canSeeDetails()?`<p class="hint" style="margin-top:10px">${esc(t("hiddenNote"))}</p>`:""}
   `;
   document.getElementById("backBtn").onclick=()=>{state.view="month";render();};
+  wireFilter();
   const addB=document.getElementById("addBtn");
   const dayStart = ds===fmtDate(new Date())?nextSlot():minToTime(DAY_START*60);
   if(addB) addB.onclick=()=>openModal(ds, dayStart, null, "car");
@@ -951,9 +980,9 @@ function openModal(dateStr,timeStr,existing,kind){
         <button id="addDest" class="ghost" style="padding:4px 8px">＋ ${esc(t("addDest"))}</button>
       </div>
       ${isTruck?`
-      <div class="field"><label>${esc(t("f_project"))}</label>
+      <div class="field"><label>${esc(t("f_project"))} <span style="color:var(--danger)">*</span></label>
         <input type="text" id="mProject" value="${esc(draft.projectNo||"")}" placeholder="${esc(t("f_project"))}" style="width:100%;box-sizing:border-box"></div>
-      <div class="field"><label>${esc(t("f_dnote"))}</label>
+      <div class="field"><label>${esc(t("f_dnote"))} <span style="color:var(--danger)">*</span></label>
         <input type="text" id="mDNote" value="${esc(draft.deliveryNote||"")}" placeholder="${esc(t("f_dnote"))}" style="width:100%;box-sizing:border-box"></div>
       `:`
       <div class="field"><label>${esc(t("f_passengers"))}</label>
@@ -1108,7 +1137,11 @@ function openModal(dateStr,timeStr,existing,kind){
     if(!draft.destinations.some(d=>(d.to||d.from||d.place||"").trim())) return show(t("err_place"));
     draft.destinations.forEach(d=>{ if(Array.isArray(d.extraTos)){ d.extraTos=d.extraTos.filter(x=>x&&(x.to||"").trim()); if(!d.extraTos.length) delete d.extraTos; } });
     draft.destinations=draft.destinations.filter(d=>(d.from||d.to||d.detail||d.fromUrl||d.toUrl||d.place||d.note||(d.extraTos&&d.extraTos.length)||"").toString().trim());
-    if(isTruck){ draft.passengers=[]; draft.projectNo=(draft.projectNo||"").trim(); draft.deliveryNote=(draft.deliveryNote||"").trim(); }
+    if(isTruck){
+      draft.passengers=[]; draft.projectNo=(draft.projectNo||"").trim(); draft.deliveryNote=(draft.deliveryNote||"").trim();
+      if(!draft.projectNo) return show(t("err_project"));
+      if(!draft.deliveryNote) return show(t("err_dnote"));
+    }
     else draft.passengers=(draft.passengers||[]).map(s=>(s||"").trim()).filter(Boolean);
     if(draft.transportMode!=="own") draft.vehicleId=null;
     if(existing){
@@ -1321,7 +1354,7 @@ function renderReports(){
   if(!state.weekStart) state.weekStart=mondayOf(new Date());
   const ws=state.weekStart, we=new Date(ws); we.setDate(ws.getDate()+6);
   const wsStr=fmtDate(ws), weStr=fmtDate(we);
-  const items=state.data.reservations.filter(r=>r.status!=="rejected" && r.date>=wsStr && r.date<=weStr)
+  const items=state.data.reservations.filter(r=>r.status!=="rejected" && r.date>=wsStr && r.date<=weStr && kindMatch(r))
     .sort((a,b)=>(a.date+a.startTime).localeCompare(b.date+b.startTime));
   const totalMin=items.reduce((s,r)=>s+(timeToMin(r.endTime)-timeToMin(r.startTime)),0);
   const ownTrips=items.filter(r=>r.transportMode==="own").length;
@@ -1369,7 +1402,8 @@ function renderReports(){
         <button id="rpNext" class="ghost">${esc(t("rp_next"))}</button>
       </div>
     </div>
-    <p class="muted" style="margin:0 0 12px">${esc(fmtMD(ws))} – ${esc(fmtMD(we))} · <span class="hint">${esc(t("rp_auto"))}</span></p>
+    <p class="muted" style="margin:0 0 8px">${esc(fmtMD(ws))} – ${esc(fmtMD(we))} · <span class="hint">${esc(t("rp_auto"))}</span></p>
+    <div class="row" style="margin:0 0 12px">${filterToggle()}</div>
     ${metrics}${modeBreak}${vehBreak}
     <div class="tablewrap"><table class="vt">
       <thead><tr><th>${esc(t("rp_date"))}</th><th>${esc(t("rp_user"))}</th><th>${esc(t("rp_transport"))}</th>
@@ -1383,6 +1417,7 @@ function renderReports(){
   document.getElementById("rpPrev").onclick=()=>{const d=new Date(ws);d.setDate(d.getDate()-7);state.weekStart=d;render();};
   document.getElementById("rpNext").onclick=()=>{const d=new Date(ws);d.setDate(d.getDate()+7);state.weekStart=d;render();};
   document.getElementById("rpThis").onclick=()=>{state.weekStart=mondayOf(new Date());render();};
+  wireFilter();
   document.getElementById("rpCopy").onclick=()=>{
     const txt=buildReportText(wsStr,weStr,items,totalMin,ownTrips,modeCount,vehMin,showDest);
     navigator.clipboard.writeText(txt).then(()=>{const m=document.getElementById("rpMsg");m.hidden=false;setTimeout(()=>m.hidden=true,2500);});
