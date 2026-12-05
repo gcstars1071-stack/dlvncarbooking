@@ -254,6 +254,7 @@ const I18N = {
     err_uid:"Enter an ID.", err_uid_dup:"This ID already exists.", err_upw:"Enter a password.",
     perm_seeDetails:"See destination details", perm_calCreate:"Submit reservations",
     perm_resvEdit:"Edit / delete reservations", perm_apprView:"View approvals", perm_apprEdit:"Approve / reject",
+    perm_truckAppr:"Approve / reject truck bookings",
     perm_vehView:"View vehicles", perm_vehEdit:"Manage vehicles", perm_repView:"View reports",
     nav_alerts:"Alerts", al_title:"Telegram recipients",
     al_desc:"Group members receive alerts automatically. Add individual recipients below.",
@@ -323,6 +324,7 @@ const I18N = {
     err_uid:"Nhập ID.", err_uid_dup:"ID đã tồn tại.", err_upw:"Nhập mật khẩu.",
     perm_seeDetails:"Xem chi tiết điểm đến", perm_calCreate:"Gửi yêu cầu đặt xe",
     perm_resvEdit:"Sửa / xóa lịch", perm_apprView:"Xem phê duyệt", perm_apprEdit:"Duyệt / từ chối",
+    perm_truckAppr:"Duyệt / từ chối đặt xe tải",
     perm_vehView:"Xem xe", perm_vehEdit:"Quản lý xe", perm_repView:"Xem báo cáo",
     nav_alerts:"Thông báo", al_title:"Người nhận Telegram",
     al_desc:"Thành viên nhóm nhận thông báo tự động. Thêm người nhận riêng bên dưới.",
@@ -494,16 +496,16 @@ function seed(){
   const accounts=[
     {id:"admin",password:hashPw("admin"),name:"Administrator",isAdmin:true,perms:{}},
     {id:"fleet",password:hashPw("fleet"),name:"Fleet Manager",isAdmin:false,
-      perms:{seeDetails:true,calCreate:true,resvEdit:true,apprView:true,apprEdit:true,vehView:true,vehEdit:true,repView:true}},
+      perms:{seeDetails:true,calCreate:true,resvEdit:true,apprView:true,apprEdit:true,truckAppr:true,vehView:true,vehEdit:true,repView:true}},
     {id:"driver",password:hashPw("driver"),name:"Driver",isAdmin:false,
-      perms:{seeDetails:true,calCreate:true,resvEdit:false,apprView:false,apprEdit:false,vehView:false,vehEdit:false,repView:true}}
+      perms:{seeDetails:true,calCreate:true,resvEdit:false,apprView:false,apprEdit:false,truckAppr:false,vehView:false,vehEdit:false,repView:true}}
   ];
   return {vehicles,reservations,accounts,telegramRecipients:[],departments:["AD","PM","PD","QM","others"]};
 }
 
 /* ---------------- domain logic ---------------- */
-const GUEST_PERMS={seeDetails:false,calCreate:true,resvEdit:false,apprView:false,apprEdit:false,vehView:false,vehEdit:false,repView:false};
-function fullPerms(){return {seeDetails:true,calCreate:true,resvEdit:true,apprView:true,apprEdit:true,vehView:true,vehEdit:true,repView:true};}
+const GUEST_PERMS={seeDetails:false,calCreate:true,resvEdit:false,apprView:false,apprEdit:false,truckAppr:false,vehView:false,vehEdit:false,repView:false};
+function fullPerms(){return {seeDetails:true,calCreate:true,resvEdit:true,apprView:true,apprEdit:true,truckAppr:true,vehView:true,vehEdit:true,repView:true};}
 function minPerms(){return Object.assign({},GUEST_PERMS);} // minimal perms for a general/demoted SSO account
 function perms(){ if(!state.user) return GUEST_PERMS; if(state.user.isAdmin) return fullPerms(); return Object.assign({},GUEST_PERMS,state.user.perms||{}); }
 function P(k){ return !!perms()[k]; }
@@ -564,9 +566,10 @@ function tgRecipients(){
 /* send text via the backend proxy; returns {chatId: message_id}. opts.replyTo = {chatId: message_id} to thread as a reply */
 async function tgSend(text,opts){
   if(!USE_TELEGRAM) return {};
+  const bot=(opts&&opts.bot)||"car";
   try{
     const r=await fetch("/api/notify",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({text, recipients:tgRecipients(), replyTo:(opts&&opts.replyTo)||{}})});
+      body:JSON.stringify({text, bot, recipients: bot==="truck"?[]:tgRecipients(), replyTo:(opts&&opts.replyTo)||{}})});
     if(!r.ok) return {};
     return await r.json();
   }catch(e){ console.warn("Telegram send",e); return {}; }
@@ -577,30 +580,34 @@ function resvLines(r,header){
     "• Date: "+r.date+"  "+r.startTime+"–"+r.endTime,
     "• Transport: "+transportLabel(r),
     (r.destinations&&r.destinations.length? "• Trip: "+r.destinations.map(legPlain).join(", "):""),
-    (paxText(r)? "• Passengers: "+paxText(r):"")
+    (r.kind==="truck"
+      ? [r.projectNo?"• Project No: "+r.projectNo:"", r.deliveryNote?"• Delivery Note: "+r.deliveryNote:""].filter(Boolean).join("\n")
+      : (paxText(r)? "• Passengers: "+paxText(r):""))
   ].filter(Boolean);
 }
 /* new reservation submitted → needs approval (store per-chat message ids for later reply) */
 async function notifyTelegram(r){
-  if(!USE_TELEGRAM || !r || r.kind==="truck") return; // truck uses a separate bot (configured later)
-  const L=resvLines(r,"🚗 New reservation / 새 차량 예약  ["+(r.no||"?")+"]"); L.push("• Status: pending — needs approval");
-  const ids=await tgSend(L.join("\n"));
+  if(!USE_TELEGRAM || !r) return;
+  const bot=r.kind==="truck"?"truck":"car";
+  const header=r.kind==="truck"?"🚚 New truck booking / 새 화물 예약  [":"🚗 New reservation / 새 차량 예약  [";
+  const L=resvLines(r,header+(r.no||"?")+"]"); L.push("• Status: pending — needs approval");
+  const ids=await tgSend(L.join("\n"), {bot});
   const rec=state.data.reservations.find(x=>x.id===r.id); if(rec){ rec.tgMsgIds=ids; save(); }
 }
 /* reservation confirmed → confirmed alert, replied onto the original request message */
 async function notifyTelegramConfirmed(r){
-  if(!USE_TELEGRAM || !r || r.kind==="truck") return;
+  if(!USE_TELEGRAM || !r) return;
   const L=resvLines(r,"✅ Confirmed schedule / 배차 확정  ["+(r.no||"?")+"]"); L.push("• Status: Confirmed"+(r.confirmedBy?" - "+r.confirmedBy:""));
   L.push("• Open: "+location.origin+location.pathname+"#d="+r.date);
-  await tgSend(L.join("\n"), {replyTo: r.tgMsgIds||{}});
+  await tgSend(L.join("\n"), {replyTo: r.tgMsgIds||{}, bot:r.kind==="truck"?"truck":"car"});
 }
 /* reservation cancelled → cancel alert, replied onto the original request message */
 async function notifyTelegramCancelled(r){
-  if(!USE_TELEGRAM || !r || r.kind==="truck") return;
+  if(!USE_TELEGRAM || !r) return;
   const L=resvLines(r,"❌ Reservation cancelled / 예약 취소  ["+(r.no||"?")+"]"); L.push("• Status: cancelled");
   if(r.cancelledBy) L.push("• Cancelled by: "+r.cancelledBy);
   L.push("• Open: "+location.origin+location.pathname+"#d="+r.date);
-  await tgSend(L.join("\n"), {replyTo: r.tgMsgIds||{}});
+  await tgSend(L.join("\n"), {replyTo: r.tgMsgIds||{}, bot:r.kind==="truck"?"truck":"car"});
 }
 function vehicleAvailable(vehicleId,dateStr,startTime,endTime){
   const v=vehicleById(vehicleId); if(!v) return true;
@@ -667,7 +674,7 @@ function render(){
   document.getElementById("appTitle").textContent=t("appTitle");
   document.title=t("appTitle");
   // guard views against current permissions
-  if(state.view==="approvals" && !P("apprView")) state.view="month";
+  if(state.view==="approvals" && !(P("apprView")||P("truckAppr"))) state.view="month";
   if(state.view==="vehicles" && !P("vehView")) state.view="month";
   if(state.view==="reports" && !P("repView")) state.view="month";
   if(state.view==="users" && !isAdmin()) state.view="month";
@@ -698,7 +705,7 @@ function renderUserArea(){
 
 function renderTabs(){
   const tabs=[["calendar","nav_calendar"]];
-  if(P("apprView")) tabs.push(["approvals","nav_approvals"]);
+  if(P("apprView")||P("truckAppr")) tabs.push(["approvals","nav_approvals"]);
   if(P("vehView")) tabs.push(["vehicles","nav_vehicles"]);
   if(P("repView")) tabs.push(["reports","nav_reports"]);
   if(isAdmin()) tabs.push(["users","nav_users"]);
@@ -874,7 +881,7 @@ function openModal(dateStr,timeStr,existing,kind){
   if(!Array.isArray(draft.destinations)||!draft.destinations.length) draft.destinations=[{from:"",fromUrl:"",to:"",toUrl:"",detail:""}];
   if(!Array.isArray(draft.passengers)) draft.passengers=["",""];
   // editing existing needs resvEdit, OR apprEdit while the item is still pending (assign/adjust during approval)
-  const canEdit = existing ? (P("resvEdit") || (P("apprEdit") && existing.status==="pending")) : true;
+  const canEdit = existing ? (P("resvEdit") || ((P("apprEdit")||(existing.kind==="truck"&&P("truckAppr"))) && existing.status==="pending")) : true;
   const ov=document.createElement("div"); ov.className="overlay";
   ov.innerHTML=`<div class="modal" role="dialog" aria-modal="true"></div>`;
   document.body.appendChild(ov);
@@ -1147,23 +1154,27 @@ function openModal(dateStr,timeStr,existing,kind){
 
 /* ---------------- approvals view ---------------- */
 function renderApprovals(){
-  if(!P("apprView")){
+  if(!(P("apprView")||P("truckAppr"))){
     app.innerHTML=`<div class="notice">${esc(t("accessDenied"))}</div>`; return;
   }
-  const canAct=P("apprEdit"), canEdit=P("resvEdit"), canEditPending=P("apprEdit")||P("resvEdit");
+  const carAct=P("apprEdit"), truckAct=P("truckAppr"), canEdit=P("resvEdit");
+  const canAct=r=> r.kind==="truck"?truckAct:carAct;                       // may approve/reject this item
+  const canView=r=> r.kind==="truck"?(P("apprView")||truckAct):P("apprView"); // may see this item in the list
   const info=r=>`<b>${esc(resvNo(r))}${esc(transportLabel(r))} · ${esc(userLabel(r))}</b>
-      <div class="hint">${esc(r.date)} · ${r.startTime}–${r.endTime}${r.destinations.length?" · "+esc(r.destinations.map(legPlain).join(", ")):""}${paxText(r)?" · 👥 "+esc(paxText(r)):""}</div>`;
+      <div class="hint">${esc(r.date)} · ${r.startTime}–${r.endTime}${r.destinations.length?" · "+esc(r.destinations.map(legPlain).join(", ")):""}${(r.kind==="truck"?truckExtra(r):paxText(r))?" · "+(r.kind==="truck"?"📦 ":"👥 ")+esc(r.kind==="truck"?truckExtra(r):paxText(r)):""}</div>`;
 
-  const pend=state.data.reservations.filter(r=>r.status==="pending")
+  const pend=state.data.reservations.filter(r=>r.status==="pending" && canView(r))
     .sort((a,b)=>(a.date+a.startTime).localeCompare(b.date+b.startTime));
-  const pendRows = pend.length? pend.map(r=>`<div class="approvrow">
-      <div class="apinfo" ${canEditPending?`data-edit="${r.id}" style="cursor:pointer"`:""}>${info(r)}</div>
-      ${canAct?`<div class="row" style="flex-wrap:wrap;gap:6px">
+  const pendRows = pend.length? pend.map(r=>{
+    const editThis=canEdit || (canAct(r) && r.status==="pending");
+    return `<div class="approvrow">
+      <div class="apinfo" ${editThis?`data-edit="${r.id}" style="cursor:pointer"`:""}>${info(r)}</div>
+      ${canAct(r)?`<div class="row" style="flex-wrap:wrap;gap:6px">
         <button data-edit="${r.id}">${esc(t("editAssign"))}</button>
         <button class="primary" data-act="approve" data-id="${r.id}">${esc(t("approve"))}</button>
         <button class="danger" data-act="reject" data-id="${r.id}">${esc(t("reject"))}</button>
       </div>`:""}
-    </div>`).join("") : `<div class="notice">${esc(t("ap_empty"))}</div>`;
+    </div>`;}).join("") : `<div class="notice">${esc(t("ap_empty"))}</div>`;
 
   const approved=state.data.reservations.filter(r=>r.status==="confirmed")
     .sort((a,b)=>(b.decidedAt||b.createdAt||0)-(a.decidedAt||a.createdAt||0)).slice(0,15);
@@ -1183,6 +1194,7 @@ function renderApprovals(){
   app.querySelectorAll("[data-act]").forEach(b=>b.onclick=(e)=>{
     e.stopPropagation();
     const r=state.data.reservations.find(x=>x.id===b.dataset.id); if(!r) return;
+    if(!canAct(r)) return; // permission enforced per kind (truck → truckAppr)
     const slot = isAdmin()?"admin":"fleet";
     if(b.dataset.act==="reject"){ r.approvals[slot]=false; r.status="rejected"; r.decidedAt=Date.now(); save(); renderApprovals(); return; }
     // approve: a dispatch request must have a vehicle assigned first → open editor to assign
@@ -1481,7 +1493,7 @@ function openLogin(){
 
 /* ---------------- user management (admin) ---------------- */
 const PERM_DEFS=[["seeDetails","perm_seeDetails"],["calCreate","perm_calCreate"],["resvEdit","perm_resvEdit"],
-  ["apprView","perm_apprView"],["apprEdit","perm_apprEdit"],["vehView","perm_vehView"],["vehEdit","perm_vehEdit"],["repView","perm_repView"]];
+  ["apprView","perm_apprView"],["apprEdit","perm_apprEdit"],["truckAppr","perm_truckAppr"],["vehView","perm_vehView"],["vehEdit","perm_vehEdit"],["repView","perm_repView"]];
 function renderUsers(){
   if(!isAdmin()){ app.innerHTML=`<div class="notice">${esc(t("accessDenied"))}</div>`; return; }
   const rows=state.data.accounts.map(a=>{

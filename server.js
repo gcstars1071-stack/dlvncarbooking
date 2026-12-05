@@ -48,6 +48,12 @@ const PROD = process.env.NODE_ENV === 'production';
 const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const TG_GROUP = process.env.TELEGRAM_CHAT_ID || '';   // group id(s), comma separated
 const TG_ENABLED = !!TG_TOKEN;
+// second bot for truck bookings (separate token + group)
+const TG = {
+  car:   { token: TG_TOKEN, group: TG_GROUP },
+  truck: { token: process.env.TELEGRAM_TRUCK_BOT_TOKEN || '', group: process.env.TELEGRAM_TRUCK_CHAT_ID || '' },
+};
+const tgBot = (name) => TG[name === 'truck' ? 'truck' : 'car'];
 
 // ── data store (server-owned JSON on a persistent volume) ──────────────────
 // Replaces the old client-writes-Firestore model. The whole app dataset lives
@@ -191,12 +197,13 @@ app.post('/api/logout', (req, res) => {
 // body: { text, recipients?: string[], replyTo?: { [chatId]: message_id } }
 // returns { [chatId]: message_id } for the chats that accepted the message.
 app.post('/api/notify', async (req, res) => {
-  if (!TG_ENABLED) return res.json({});
-  const { text, recipients = [], replyTo = {} } = req.body || {};
+  const { text, recipients = [], replyTo = {}, bot } = req.body || {};
+  const cfg = tgBot(bot);
+  if (!cfg.token) return res.json({}); // that bot isn't configured yet → no-op
   if (!text || typeof text !== 'string') return res.status(400).json({ error: 'text required' });
 
   const ids = new Set();
-  TG_GROUP.split(',').map((s) => s.trim()).filter(Boolean).forEach((x) => ids.add(x));
+  cfg.group.split(',').map((s) => s.trim()).filter(Boolean).forEach((x) => ids.add(x));
   (Array.isArray(recipients) ? recipients : []).forEach((x) => { if (x) ids.add(String(x).trim()); });
 
   const out = {};
@@ -207,7 +214,7 @@ app.post('/api/notify', async (req, res) => {
         body.set('reply_to_message_id', String(replyTo[id]));
         body.set('allow_sending_without_reply', 'true');
       }
-      const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/sendMessage`, { method: 'POST', body });
+      const r = await fetch(`https://api.telegram.org/bot${cfg.token}/sendMessage`, { method: 'POST', body });
       const j = await r.json();
       if (j && j.ok && j.result) out[id] = j.result.message_id;
     } catch (e) {
@@ -219,19 +226,20 @@ app.post('/api/notify', async (req, res) => {
 
 // ── telegram proxy: recent private senders (for the Alerts tab) ───────────
 app.get('/api/tg-updates', async (req, res) => {
-  if (!TG_ENABLED) return res.json({ result: [] });
+  const cfg = tgBot(req.query.bot);
+  if (!cfg.token) return res.json({ result: [], groups: [] });
   try {
-    const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/getUpdates?_=${Date.now()}`);
+    const r = await fetch(`https://api.telegram.org/bot${cfg.token}/getUpdates?_=${Date.now()}`);
     const j = await r.json();
-    // only surface private-chat identities the client needs; never leak the token
-    const people = [];
+    // only surface chat identities the client needs; never leak the token
+    const people = [], groups = [];
     (j.result || []).forEach((u) => {
-      const c = (u.message || {}).chat;
-      if (c && c.type === 'private') {
-        people.push({ id: String(c.id), first_name: c.first_name || '', last_name: c.last_name || '', username: c.username || '' });
-      }
+      const c = (u.message || u.channel_post || {}).chat;
+      if (!c) return;
+      if (c.type === 'private') people.push({ id: String(c.id), first_name: c.first_name || '', last_name: c.last_name || '', username: c.username || '' });
+      else groups.push({ id: String(c.id), title: c.title || '', type: c.type }); // helps find a group/supergroup chat id for setup
     });
-    res.json({ result: people });
+    res.json({ result: people, groups });
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
