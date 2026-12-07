@@ -268,6 +268,8 @@ const I18N = {
     al_fetch:"Load people who messaged the bot",
     al_fetchHint:"Ask the person to send any message to the bot first, then load and add.",
     al_none:"No individual recipients yet.", al_noNew:"No new senders found.",
+    al_trTitle:"Truck approvers (Telegram)", al_trDesc:"These Telegram users may Approve / Reject truck bookings from the ✅ / ❌ buttons on the alert. Add each by their Telegram ID.",
+    al_trFetch:"Load people who messaged the truck bot", al_trNone:"No truck approvers yet.",
     err_chatid:"Enter a numeric chat ID.",
     weekdays:["Mon","Tue","Wed","Thu","Fri","Sat","Sun"], locale:"en-US"
   },
@@ -340,6 +342,8 @@ const I18N = {
     al_fetch:"Tải người đã nhắn cho bot",
     al_fetchHint:"Nhờ người đó gửi tin nhắn bất kỳ cho bot trước, rồi tải và thêm.",
     al_none:"Chưa có người nhận riêng.", al_noNew:"Không có người gửi mới.",
+    al_trTitle:"Người duyệt xe tải (Telegram)", al_trDesc:"Những người dùng Telegram này có thể Duyệt / Từ chối đặt xe tải bằng nút ✅ / ❌ trên thông báo. Thêm theo Telegram ID.",
+    al_trFetch:"Tải người đã nhắn cho bot xe tải", al_trNone:"Chưa có người duyệt xe tải.",
     err_chatid:"Nhập chat ID dạng số.",
     weekdays:["T2","T3","T4","T5","T6","T7","CN"], locale:"vi-VN"
   }
@@ -391,6 +395,7 @@ function mergeData(latest,base,mine){
     vehicles:mergeArr(latest.vehicles,base.vehicles,mine.vehicles),
     accounts:mergeArr(latest.accounts,base.accounts,mine.accounts),
     telegramRecipients:mergeArr(latest.telegramRecipients,base.telegramRecipients,mine.telegramRecipients),
+    truckApprovers:mergeArr(latest.truckApprovers||[],base.truckApprovers||[],mine.truckApprovers||[]),
     departments: str(mine.departments)!==str(base.departments)? mine.departments : latest.departments };
 }
 async function load(){
@@ -594,7 +599,7 @@ async function tgSend(text,opts){
   const bot=(opts&&opts.bot)||"car";
   try{
     const r=await fetch("/api/notify",{method:"POST",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({text, bot, recipients: bot==="truck"?[]:tgRecipients(), replyTo:(opts&&opts.replyTo)||{}})});
+      body:JSON.stringify({text, bot, recipients: bot==="truck"?[]:tgRecipients(), replyTo:(opts&&opts.replyTo)||{}, approveId:(opts&&opts.approveId)||""})});
     if(!r.ok) return {};
     return await r.json();
   }catch(e){ console.warn("Telegram send",e); return {}; }
@@ -616,7 +621,7 @@ async function notifyTelegram(r){
   const bot=r.kind==="truck"?"truck":"car";
   const header=r.kind==="truck"?"🚚 New truck booking / 새 화물 예약  [":"🚗 New reservation / 새 차량 예약  [";
   const L=resvLines(r,header+(r.no||"?")+"]"); L.push("• Status: pending — needs approval");
-  const ids=await tgSend(L.join("\n"), {bot});
+  const ids=await tgSend(L.join("\n"), {bot, approveId:r.kind==="truck"?r.id:""});
   const rec=state.data.reservations.find(x=>x.id===r.id); if(rec){ rec.tgMsgIds=ids; save(); }
 }
 /* reservation confirmed → confirmed alert, replied onto the original request message */
@@ -1444,7 +1449,9 @@ function buildReportText(wsStr,weStr,items,totalMin,ownTrips,modeCount,vehMin,sh
 function renderAlerts(){
   if(!isAdmin()){ app.innerHTML=`<div class="notice">${esc(t("accessDenied"))}</div>`; return; }
   if(!Array.isArray(state.data.telegramRecipients)) state.data.telegramRecipients=[];
+  if(!Array.isArray(state.data.truckApprovers)) state.data.truckApprovers=[];
   const recs=state.data.telegramRecipients;
+  const trs=state.data.truckApprovers;
   const groupId="";  // the Telegram group id now lives on the server (TELEGRAM_CHAT_ID), not in the client
   const rows = recs.length? recs.map((r,i)=>`<tr>
       <td><b>${esc(r.name||"")}</b></td><td class="hint">${esc(String(r.id))}</td>
@@ -1470,6 +1477,28 @@ function renderAlerts(){
     <div class="tablewrap"><table class="vt">
       <thead><tr><th>${esc(t("al_name"))}</th><th>${esc(t("al_chatid"))}</th><th></th></tr></thead>
       <tbody>${rows}</tbody>
+    </table></div>
+
+    <h2 style="font-size:17px;margin:22px 0 4px">${esc(t("al_trTitle"))}</h2>
+    <p class="hint" style="margin:0 0 12px">${esc(t("al_trDesc"))}</p>
+    <div class="card" style="margin-bottom:12px">
+      <div class="row" style="flex-wrap:wrap;gap:8px">
+        <input type="text" id="trName" placeholder="${esc(t("al_name"))}" style="flex:1;min-width:120px">
+        <input type="text" id="trId" placeholder="${esc(t("al_chatid"))}" style="flex:1;min-width:140px">
+        <button id="trAdd" class="primary">${esc(t("al_add"))}</button>
+      </div>
+      <div class="err" id="trErr" hidden></div>
+    </div>
+    <div class="row" style="gap:10px;margin-bottom:8px">
+      <button id="trFetch">${esc(t("al_trFetch"))}</button>
+      <span class="hint">${esc(t("al_fetchHint"))}</span>
+    </div>
+    <div id="trFetchList" style="margin-bottom:12px"></div>
+    <div class="tablewrap"><table class="vt">
+      <thead><tr><th>${esc(t("al_name"))}</th><th>${esc(t("al_chatid"))}</th><th></th></tr></thead>
+      <tbody>${trs.length? trs.map((r,i)=>`<tr><td><b>${esc(r.name||"")}</b></td><td class="hint">${esc(String(r.id))}</td>
+        <td><button class="danger" data-deltr="${i}">${esc(t("remove"))}</button></td></tr>`).join("")
+        : `<tr><td colspan="3" class="muted">${esc(t("al_trNone"))}</td></tr>`}</tbody>
     </table></div>`;
   const addRec=(name,id)=>{
     id=String(id).trim(); name=(name||"").trim();
@@ -1491,6 +1520,30 @@ function renderAlerts(){
         <button class="primary" data-addnew="${esc(s.id)}" data-nm="${esc(s.name)}">${esc(t("al_add"))}</button></div>`).join("")
         : `<div class="notice">${esc(t("al_noNew"))}</div>`;
       list.querySelectorAll("[data-addnew]").forEach(b=>b.onclick=()=>addRec(b.dataset.nm,b.dataset.addnew));
+    }catch(e){ list.innerHTML=`<div class="notice">${esc(String(e))}</div>`; }
+  };
+
+  // ── truck approvers (same pattern, separate list + truck bot discovery) ──
+  const addTr=(name,id)=>{
+    id=String(id).trim(); name=(name||"").trim();
+    if(!/^-?\d+$/.test(id)){ const e=document.getElementById("trErr"); e.textContent=t("err_chatid"); e.hidden=false; return false; }
+    if(!trs.some(r=>String(r.id)===id)) trs.push({name:name||id,id});
+    save(); renderAlerts(); return true;
+  };
+  document.getElementById("trAdd").onclick=()=>addTr(document.getElementById("trName").value,document.getElementById("trId").value);
+  app.querySelectorAll("[data-deltr]").forEach(b=>b.onclick=()=>{ trs.splice(+b.dataset.deltr,1); save(); renderAlerts(); });
+  document.getElementById("trFetch").onclick=async()=>{
+    const list=document.getElementById("trFetchList");
+    list.innerHTML=`<span class="hint">…</span>`;
+    try{
+      const g=await (await fetch("/api/tg-updates?bot=truck&_="+Date.now())).json();
+      const seen={};
+      (g.result||[]).forEach(c=>{ if(c && c.id){ seen[c.id]={id:String(c.id), name:[c.first_name,c.last_name].filter(Boolean).join(" ")||c.username||String(c.id)}; } });
+      const news=Object.values(seen).filter(s=>!trs.some(r=>String(r.id)===s.id));
+      list.innerHTML = news.length? news.map(s=>`<div class="approvrow"><div><b>${esc(s.name)}</b> <span class="hint">${esc(s.id)}</span></div>
+        <button class="primary" data-addtr="${esc(s.id)}" data-nm="${esc(s.name)}">${esc(t("al_add"))}</button></div>`).join("")
+        : `<div class="notice">${esc(t("al_noNew"))}</div>`;
+      list.querySelectorAll("[data-addtr]").forEach(b=>b.onclick=()=>addTr(b.dataset.nm,b.dataset.addtr));
     }catch(e){ list.innerHTML=`<div class="notice">${esc(String(e))}</div>`; }
   };
 }

@@ -197,7 +197,7 @@ app.post('/api/logout', (req, res) => {
 // body: { text, recipients?: string[], replyTo?: { [chatId]: message_id } }
 // returns { [chatId]: message_id } for the chats that accepted the message.
 app.post('/api/notify', async (req, res) => {
-  const { text, recipients = [], replyTo = {}, bot } = req.body || {};
+  const { text, recipients = [], replyTo = {}, bot, approveId } = req.body || {};
   const cfg = tgBot(bot);
   if (!cfg.token) return res.json({}); // that bot isn't configured yet → no-op
   if (!text || typeof text !== 'string') return res.status(400).json({ error: 'text required' });
@@ -206,10 +206,19 @@ app.post('/api/notify', async (req, res) => {
   cfg.group.split(',').map((s) => s.trim()).filter(Boolean).forEach((x) => ids.add(x));
   (Array.isArray(recipients) ? recipients : []).forEach((x) => { if (x) ids.add(String(x).trim()); });
 
+  // truck bookings get inline Approve/Reject buttons so authorised approvers can act in Telegram
+  const markup = (bot === 'truck' && approveId)
+    ? JSON.stringify({ inline_keyboard: [[
+        { text: '✅ Approve', callback_data: 'a:' + approveId },
+        { text: '❌ Reject',  callback_data: 'r:' + approveId },
+      ]] })
+    : '';
+
   const out = {};
   await Promise.all([...ids].map(async (id) => {
     try {
       const body = new URLSearchParams({ chat_id: id, text, disable_web_page_preview: 'true' });
+      if (markup) body.set('reply_markup', markup);
       if (replyTo && replyTo[id]) {
         body.set('reply_to_message_id', String(replyTo[id]));
         body.set('allow_sending_without_reply', 'true');
@@ -226,6 +235,12 @@ app.post('/api/notify', async (req, res) => {
 
 // ── telegram proxy: recent private senders (for the Alerts tab) ───────────
 app.get('/api/tg-updates', async (req, res) => {
+  // the truck bot's updates are consumed by the approval poller (below), so
+  // getUpdates here would return nothing — serve the poller's seen-buffer instead.
+  if (req.query.bot === 'truck') {
+    if (!TG.truck.token) return res.json({ result: [], groups: [] });
+    return res.json({ result: [...truckSeen.people.values()], groups: [...truckSeen.groups.values()] });
+  }
   const cfg = tgBot(req.query.bot);
   if (!cfg.token) return res.json({ result: [], groups: [] });
   try {
@@ -271,10 +286,86 @@ app.get('/healthz', (req, res) => {
   res.json({ ok: true, sso: SSO_ENABLED, telegram: TG_ENABLED, store: true, reservations, storeVersion, dataDir: DATA_DIR });
 });
 
+// ── truck approvals via Telegram ───────────────────────────────────────────
+// A single background long-poll consumes the truck bot's updates and handles
+// Approve/Reject button taps. Only Telegram user ids registered by an admin
+// in data.truckApprovers may act. The same loop records recently-seen chats so
+// the Alerts tab can still discover ids (getUpdates can have only one consumer).
+const truckSeen = { people: new Map(), groups: new Map() }; // id-discovery buffer (capped)
+let truckOffset = 0;
+
+function tgApi(cfg, method, params) {
+  return fetch(`https://api.telegram.org/bot${cfg.token}/${method}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(params),
+  }).then((r) => r.json()).catch((e) => { console.warn('[tg]', method, e.message); return null; });
+}
+function cap(map, max = 30) { while (map.size > max) map.delete(map.keys().next().value); }
+
+async function handleTruckCallback(cfg, cq) {
+  const ack = (text, alert) => tgApi(cfg, 'answerCallbackQuery', { callback_query_id: cq.id, text: text || '', show_alert: !!alert });
+  const m = /^([ar]):(.+)$/.exec(cq.data || '');
+  if (!m) return ack();
+  const fromId = String((cq.from && cq.from.id) || '');
+
+  // read → validate → mutate → write must stay synchronous (no await between
+  // readStore and writeStore) so it can't race the /api/data PUT handler.
+  const store = readStore();
+  const who = (store.data.truckApprovers || []).find((x) => String(x.id) === fromId);
+  if (!who) return ack('권한 없음 / not authorized to approve trucks', true);
+  const rsv = (store.data.reservations || []).find((x) => x.id === m[2]);
+  if (!rsv) return ack('예약을 찾을 수 없음 / not found', true);
+  if (rsv.kind !== 'truck') return ack('트럭 예약이 아님 / not a truck booking', true);
+  if (rsv.status !== 'pending') return ack(`이미 처리됨 / already ${rsv.status}`, true);
+  if (m[1] === 'a' && rsv.transportMode === 'own' && (!rsv.vehicleId || rsv.vehicleId === 'REQUEST'))
+    return ack('먼저 웹에서 차량 배정 필요 / assign a vehicle in the web app first', true);
+
+  rsv.approvals = rsv.approvals || {};
+  rsv.decidedAt = Date.now();
+  if (m[1] === 'a') { rsv.approvals.fleet = true; rsv.status = 'confirmed'; rsv.confirmedBy = who.name || ''; }
+  else { rsv.approvals.fleet = false; rsv.status = 'rejected'; rsv.rejectedBy = who.name || ''; }
+  writeStore(store.data);
+
+  await ack(m[1] === 'a' ? '✅ Confirmed' : '❌ Rejected');
+  const msg = cq.message;
+  if (msg) {
+    const tail = rsv.status === 'confirmed' ? `\n\n✅ Confirmed by ${who.name || ''}` : `\n\n❌ Rejected by ${who.name || ''}`;
+    // editMessageText with no reply_markup also clears the inline buttons
+    await tgApi(cfg, 'editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id, text: (msg.text || '') + tail, disable_web_page_preview: true });
+  }
+}
+
+async function pollTruckOnce() {
+  const cfg = TG.truck;
+  const r = await fetch(`https://api.telegram.org/bot${cfg.token}/getUpdates?timeout=50&offset=${truckOffset}`);
+  const j = await r.json();
+  for (const u of (j.result || [])) {
+    truckOffset = u.update_id + 1;
+    const msg = u.message || u.channel_post;
+    if (msg && msg.chat) {
+      const c = msg.chat;
+      if (c.type === 'private') { truckSeen.people.set(String(c.id), { id: String(c.id), first_name: c.first_name || '', last_name: c.last_name || '', username: c.username || '' }); cap(truckSeen.people); }
+      else { truckSeen.groups.set(String(c.id), { id: String(c.id), title: c.title || '', type: c.type }); cap(truckSeen.groups); }
+    }
+    if (u.callback_query) {
+      const f = u.callback_query.from; // record the tapper so an admin can register them even from a group tap
+      if (f) { truckSeen.people.set(String(f.id), { id: String(f.id), first_name: f.first_name || '', last_name: f.last_name || '', username: f.username || '' }); cap(truckSeen.people); }
+      try { await handleTruckCallback(cfg, u.callback_query); } catch (e) { console.warn('[truck cb]', e.message); }
+    }
+  }
+}
+async function truckPollLoop() {
+  if (!TG.truck.token) return; // not configured → nothing to poll
+  for (;;) {
+    try { await pollTruckOnce(); }
+    catch (e) { console.warn('[truck poll]', e.message); await new Promise((r) => setTimeout(r, 3000)); }
+  }
+}
+
 // ── static app ────────────────────────────────────────────────────────────
 app.use(express.static(join(__dirname, 'public'), { extensions: ['html'] }));
 app.get('*', (req, res) => res.sendFile(join(__dirname, 'public', 'index.html')));
 
 app.listen(PORT, () => {
-  console.log(`car-booking listening on :${PORT}  (sso=${SSO_ENABLED}, telegram=${TG_ENABLED})`);
+  console.log(`car-booking listening on :${PORT}  (sso=${SSO_ENABLED}, telegram=${TG_ENABLED}, truckBot=${!!TG.truck.token})`);
+  truckPollLoop(); // no-op if the truck bot isn't configured
 });
