@@ -329,9 +329,25 @@ async function handleTruckCallback(cfg, cq) {
   const msg = cq.message;
   if (msg) {
     const tail = rsv.status === 'confirmed' ? `\n\n✅ Confirmed by ${who.name || ''}` : `\n\n❌ Rejected by ${who.name || ''}`;
-    // editMessageText with no reply_markup also clears the inline buttons
+    // editMessageText with no reply_markup also clears the inline buttons (no re-taps)
     await tgApi(cfg, 'editMessageText', { chat_id: msg.chat.id, message_id: msg.message_id, text: (msg.text || '') + tail, disable_web_page_preview: true });
+    // on approval, also post the familiar "배차 확정" notice as a reply, like the web flow
+    if (rsv.status === 'confirmed') {
+      await tgApi(cfg, 'sendMessage', {
+        chat_id: msg.chat.id, reply_to_message_id: msg.message_id, allow_sending_without_reply: true,
+        text: confirmedText(msg.text || '', who, rsv), disable_web_page_preview: true,
+      });
+    }
   }
+}
+// rebuild a "✅ Confirmed schedule / 배차 확정" message from the original booking text
+function confirmedText(origText, who, rsv) {
+  const lines = String(origText).split('\n').filter((l) => l && !/^•\s*Status:/i.test(l));
+  const no = /\[(.*?)\]\s*$/.exec(lines[0] || '');
+  lines[0] = '✅ Confirmed schedule / 배차 확정' + (no ? ' [' + no[1] + ']' : '');
+  lines.push('• Status: Confirmed' + (who.name ? ' - ' + who.name : ''));
+  if (process.env.APP_URL) lines.push('• Open: ' + process.env.APP_URL.replace(/\/+$/, '') + '/#d=' + rsv.date);
+  return lines.join('\n');
 }
 
 async function pollTruckOnce() {
