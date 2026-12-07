@@ -54,6 +54,8 @@ const TG = {
   truck: { token: process.env.TELEGRAM_TRUCK_BOT_TOKEN || '', group: process.env.TELEGRAM_TRUCK_CHAT_ID || '' },
 };
 const tgBot = (name) => TG[name === 'truck' ? 'truck' : 'car'];
+// public app URL for deep links in server-sent Telegram messages (env overrides)
+const APP_URL = (process.env.APP_URL || 'https://car.dlhienergy.com.vn').replace(/\/+$/, '');
 
 // ── data store (server-owned JSON on a persistent volume) ──────────────────
 // Replaces the old client-writes-Firestore model. The whole app dataset lives
@@ -346,7 +348,7 @@ function confirmedText(origText, who, rsv) {
   const no = /\[(.*?)\]\s*$/.exec(lines[0] || '');
   lines[0] = '✅ Confirmed schedule / 배차 확정' + (no ? ' [' + no[1] + ']' : '');
   lines.push('• Status: Confirmed' + (who.name ? ' - ' + who.name : ''));
-  if (process.env.APP_URL) lines.push('• Open: ' + process.env.APP_URL.replace(/\/+$/, '') + '/#d=' + rsv.date);
+  if (APP_URL) lines.push('• Open: ' + APP_URL + '/#d=' + rsv.date);
   return lines.join('\n');
 }
 
