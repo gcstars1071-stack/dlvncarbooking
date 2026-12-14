@@ -378,6 +378,32 @@ async function truckPollLoop() {
   }
 }
 
+// ── periodic reminder: pending truck approvals ────────────────────────────
+// Every 2h, post a "Need to approval" list to the truck group. Each line is a
+// reply to that booking's original request message, so tapping it jumps there
+// (the original still carries its live Approve/Reject buttons).
+function pendingTruckReminder() {
+  const cfg = TG.truck;
+  if (!cfg.token || !cfg.group) return;
+  const groups = cfg.group.split(',').map((s) => s.trim()).filter(Boolean);
+  let data;
+  try { data = readStore().data; } catch { return; }
+  const pend = (data.reservations || []).filter((r) => r.kind === 'truck' && r.status === 'pending');
+  if (!pend.length) return;
+  for (const gid of groups) {
+    tgApi(cfg, 'sendMessage', { chat_id: gid, text: `⏳ Need to approval / 승인 대기 — ${pend.length}`, disable_web_page_preview: true });
+    for (const r of pend) {
+      tgApi(cfg, 'sendMessage', {
+        chat_id: gid,
+        text: `• [${r.no || '?'}] ${r.date} ${r.startTime || ''}–${r.endTime || ''}`,
+        reply_to_message_id: (r.tgMsgIds && r.tgMsgIds[gid]) || undefined,
+        allow_sending_without_reply: true, disable_web_page_preview: true,
+      });
+    }
+  }
+}
+setInterval(pendingTruckReminder, 2 * 60 * 60 * 1000); // every 2h (no-op if truck bot unconfigured)
+
 // ── static app ────────────────────────────────────────────────────────────
 app.use(express.static(join(__dirname, 'public'), { extensions: ['html'] }));
 app.get('*', (req, res) => res.sendFile(join(__dirname, 'public', 'index.html')));
