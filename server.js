@@ -402,7 +402,18 @@ function pendingTruckReminder() {
     }
   }
 }
-setInterval(pendingTruckReminder, 2 * 60 * 60 * 1000); // every 2h (no-op if truck bot unconfigured)
+// fire once per even hour, 08:00–18:00 Vietnam time (UTC+7, no DST)
+let lastReminderSlot = '';
+function reminderTick() {
+  const vn = new Date(Date.now() + 7 * 3600 * 1000);
+  const h = vn.getUTCHours();
+  if (h % 2 !== 0 || h < 8 || h > 18) return;
+  const slot = vn.toISOString().slice(0, 13); // YYYY-MM-DDTHH → one fire per hour
+  if (slot === lastReminderSlot) return;
+  lastReminderSlot = slot;
+  pendingTruckReminder();
+}
+setInterval(reminderTick, 60 * 1000); // no-op if truck bot unconfigured
 
 // ── static app ────────────────────────────────────────────────────────────
 app.use(express.static(join(__dirname, 'public'), { extensions: ['html'] }));
