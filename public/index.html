@@ -118,6 +118,12 @@
   .seg{display:flex;gap:6px;flex-wrap:wrap;}
   .seg button{flex:1;min-width:96px;}
   .seg button.sel{border-color:var(--accent);color:var(--accent-tx);background:var(--accent-bg);}
+  /* car/truck slide toggle (modal header) */
+  .kindsw{position:relative;display:inline-flex;border:1px solid var(--border-strong);border-radius:20px;background:var(--surface-2);cursor:pointer;user-select:none;overflow:hidden;flex:none;padding:0;}
+  .kindsw .opt{position:relative;z-index:1;width:56px;display:flex;align-items:center;justify-content:center;padding:5px 0;font-size:15px;color:var(--muted);transition:color .15s;}
+  .kindsw .opt.on{color:var(--accent-tx);}
+  .kindsw .knob{position:absolute;top:0;bottom:0;left:0;width:56px;background:var(--accent-bg);border-radius:20px;transition:left .15s;z-index:0;}
+  .kindsw.truck .knob{left:56px;}
   .destrow{display:flex;gap:6px;margin-bottom:6px;}
   .destrow input{flex:1;}
   .err{color:var(--danger);font-size:12px;margin-top:6px;}
@@ -905,7 +911,7 @@ function evtInner(r){
 
 /* ---------------- reservation modal ---------------- */
 function openModal(dateStr,timeStr,existing,kind){
-  const isTruck = existing ? existing.kind==="truck" : kind==="truck";
+  let isTruck = existing ? existing.kind==="truck" : kind==="truck";
   const draft = existing ? JSON.parse(JSON.stringify(existing)) : {
     id:null,date:dateStr,startTime:timeStr,endTime:minToTime(Math.min(DAY_END*60,timeToMin(timeStr)+60)),
     userName:(state.user&&state.user.name)||"", department:(state.user&&state.user.department)||"",  // prefill from the logged-in (e.g. SSO) user
@@ -953,7 +959,13 @@ function openModal(dateStr,timeStr,existing,kind){
     if(draft.transportMode==="rent" && !rentUnlocked) draft.transportMode=null;
     const title = isTruck ? (existing?t("editTruck"):t("newTruck")) : (existing?t("editResv"):t("newResv"));
     modal.innerHTML=`
-      <h3>${esc(title)}</h3>
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+        <h3 style="margin:0">${esc(title)}</h3>
+        <button type="button" id="kindSw" class="kindsw ${isTruck?'truck':''}" role="switch" aria-checked="${isTruck}" title="${esc(t("fltCar"))} / ${esc(t("fltTruck"))}">
+          <span class="opt ${isTruck?'':'on'}">🚗</span><span class="opt ${isTruck?'on':''}">🚚</span>
+          <span class="knob"></span>
+        </button>
+      </div>
       <div class="field"><label>${esc(t("f_user"))}</label>
         <div class="row">
           <input type="text" id="mUser" value="${esc(draft.userName)}" placeholder="${esc(t("f_user"))}" style="flex:1">
@@ -1009,6 +1021,13 @@ function openModal(dateStr,timeStr,existing,kind){
         <button id="mSave" class="primary">${esc(t("save"))}</button>
       </div>`;
     drawDest(); if(!isTruck) drawPax(); wireCancel();
+    const kindSw=modal.querySelector("#kindSw");
+    if(kindSw) kindSw.onclick=()=>{
+      isTruck=!isTruck; draft.kind=isTruck?"truck":"car";
+      draft.vehicleId=null;                                  // vehicle pools differ (cargo vs general)
+      if(isTruck && draft.transportMode==="xanh") draft.transportMode=null; // Xanh SM not valid for trucks
+      draw();
+    };
     if(existing){
       modal.querySelectorAll("#mStatus button").forEach(b=>b.onclick=()=>{ draft.status=b.dataset.st; draw(); });
       const delBtn=modal.querySelector("#mDelete");
