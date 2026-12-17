@@ -628,7 +628,7 @@ async function notifyTelegram(r){
   const bot=r.kind==="truck"?"truck":"car";
   const header=r.kind==="truck"?"🚚 New truck booking / 새 화물 예약  [":"🚗 New reservation / 새 차량 예약  [";
   const L=resvLines(r,header+(r.no||"?")+"]"); L.push("• Status: pending — needs approval");
-  const ids=await tgSend(L.join("\n"), {bot, approveId:r.kind==="truck"?r.id:""});
+  const ids=await tgSend(L.join("\n"), {bot, approveId:r.id});
   const rec=state.data.reservations.find(x=>x.id===r.id); if(rec){ rec.tgMsgIds=ids; save(); }
 }
 /* reservation confirmed → confirmed alert, replied onto the original request message */
