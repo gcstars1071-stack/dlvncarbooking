@@ -22,7 +22,7 @@ import fs from 'node:fs';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
 app.set('trust proxy', true);        // Railway sits behind a proxy (x-forwarded-*)
-app.use(express.json({ limit: '256kb' }));
+app.use(express.json({ limit: '5mb' }));   // PUT /api/data carries the whole dataset (already ~180 kB)
 app.use(cookieParser());
 
 const PORT = process.env.PORT || 8080;
@@ -43,6 +43,8 @@ const SESSION_SECRET = new TextEncoder().encode(
 const SESSION_COOKIE = 'car_session';
 const SESSION_TTL_SEC = 12 * 60 * 60;   // 12h
 const PROD = process.env.NODE_ENV === 'production';
+// where the login button goes; the issuer signs the user in and comes back to /api/sso/consume
+const LOGIN_URL = process.env.LOGIN_URL || 'https://task.dlhienergy.com.vn/sso/authorize?service=car';
 
 // ── telegram config ───────────────────────────────────────────────────────
 const TG_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
@@ -169,6 +171,56 @@ app.get('/api/sso/consume', async (req, res) => {
   }
 });
 
+// ── login required ────────────────────────────────────────────────────────
+// Only an SSO session gets in. The matching Car account is created / synced here
+// (not in the browser), so permissions come from the server's copy of the data.
+const PERMS = ['seeDetails','calCreate','resvEdit','apprView','apprEdit','truckAppr','vehView','vehEdit','repView'];
+const fullPerms = () => Object.fromEntries(PERMS.map((k) => [k, true]));
+const minPerms  = () => Object.fromEntries(PERMS.map((k) => [k, k === 'calCreate']));
+
+function accountFor(claims) {   // synchronous: no await between readStore and writeStore
+  const { data } = readStore();
+  const ssoSubject = `flowgantt:${claims.sub}`;
+  let acc = data.accounts.find((a) => a.ssoSubject === ssoSubject);
+  // the issuer sends admin as an explicit boolean; anything else means "leave as is"
+  const admin = typeof claims.adm === 'boolean' ? claims.adm : undefined;
+  if (!acc) {
+    acc = { id: 'fg_' + claims.sub, name: claims.name || claims.username || String(claims.sub), department: '', ssoSubject,
+      isAdmin: admin === true, perms: admin === true ? fullPerms() : minPerms() };
+    data.accounts.push(acc);
+    writeStore(data);
+  } else if (admin !== undefined && admin !== !!acc.isAdmin) {
+    Object.assign(acc, { isAdmin: admin, perms: admin ? fullPerms() : minPerms() });
+    writeStore(data);
+  }
+  return acc;
+}
+async function requireLogin(req, res, next) {
+  res.set('Cache-Control', 'no-store');
+  let claims;
+  try { claims = (await jwtVerify(req.cookies[SESSION_COOKIE] || '', SESSION_SECRET, { algorithms: ['HS256'] })).payload; }
+  catch { return res.status(401).json({ error: 'login required', loginUrl: LOGIN_URL }); }
+  try { req.account = accountFor(claims); }
+  catch (e) { console.error('[login]', e.message); return res.status(500).json({ error: 'server error' }); }
+  next();
+}
+const requireAdmin = (req, res, next) => (req.account.isAdmin ? next() : res.status(403).json({ error: 'admin only' }));
+
+// what this person may see: no password hashes, and other people's accounts only for admins
+function view(s, acc) {
+  const accounts = s.data.accounts.filter((a) => acc.isAdmin || a.id === acc.id).map(({ password, ...a }) => a);
+  return { version: s.version, me: acc.id, data: { ...s.data, accounts } };
+}
+// what this person may change. Everything else keeps the stored value, whatever the browser sent.
+function accept(cur, sent, acc) {
+  if (acc.isAdmin) {
+    const old = new Map(cur.accounts.map((a) => [a.id, a]));
+    return { ...sent, accounts: sent.accounts.map(({ password, ...a }) =>
+      (old.get(a.id)?.password === undefined ? a : { ...a, password: old.get(a.id).password })) };
+  }
+  return { ...cur, reservations: sent.reservations, ...(acc.perms?.vehEdit && { vehicles: sent.vehicles }) };
+}
+
 // ── who am I (client reads this to bridge the cookie into its app state) ──
 app.get('/api/me', async (req, res) => {
   const token = req.cookies[SESSION_COOKIE];
@@ -198,7 +250,7 @@ app.post('/api/logout', (req, res) => {
 // ── telegram proxy: send ──────────────────────────────────────────────────
 // body: { text, recipients?: string[], replyTo?: { [chatId]: message_id } }
 // returns { [chatId]: message_id } for the chats that accepted the message.
-app.post('/api/notify', async (req, res) => {
+app.post('/api/notify', requireLogin, async (req, res) => {
   const { text, recipients = [], replyTo = {}, bot, approveId } = req.body || {};
   const cfg = tgBot(bot);
   if (!cfg.token) return res.json({}); // that bot isn't configured yet → no-op
@@ -238,29 +290,29 @@ app.post('/api/notify', async (req, res) => {
 // ── telegram proxy: recent senders (for the Alerts tab id discovery) ───────
 // Both bots' updates are consumed by their approval pollers, so a getUpdates
 // here would return nothing — serve each poller's seen-buffer instead.
-app.get('/api/tg-updates', (req, res) => {
+app.get('/api/tg-updates', requireLogin, requireAdmin, (req, res) => {
   const kind = req.query.bot === 'truck' ? 'truck' : 'car';
   if (!TG[kind].token) return res.json({ result: [], groups: [] });
   res.json({ result: [...seen[kind].people.values()], groups: [...seen[kind].groups.values()] });
 });
 
 // ── app data: read / write the whole dataset ───────────────────────────────
-app.get('/api/data', (req, res) => {
-  const s = readStore();
-  res.json({ version: s.version, data: s.data });
-});
-app.put('/api/data', (req, res) => {
+app.get('/api/data', requireLogin, (req, res) => res.json(view(readStore(), req.account)));
+app.put('/api/data', requireLogin, (req, res) => {
   const { data, baseVersion } = req.body || {};
   // guard: never persist an empty/uninitialised dataset (would wipe real data)
   if (!data || !Array.isArray(data.accounts) || !data.accounts.length) {
     return res.status(400).json({ error: 'invalid data (no accounts)' });
   }
+  if (!Array.isArray(data.reservations) || !Array.isArray(data.vehicles) || typeof baseVersion !== 'number') {
+    return res.status(400).json({ error: 'invalid data' });
+  }
   const cur = readStore();
   // optimistic concurrency: reject a write built on a stale version
-  if (typeof baseVersion === 'number' && baseVersion !== cur.version) {
-    return res.status(409).json({ error: 'stale', version: cur.version, data: cur.data });
+  if (baseVersion !== cur.version) {
+    return res.status(409).json({ error: 'stale', ...view(cur, req.account) });
   }
-  const version = writeStore(data);
+  const version = writeStore(accept(cur.data, data, req.account));
   res.json({ ok: true, version });
 });
 
