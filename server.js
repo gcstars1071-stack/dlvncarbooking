@@ -18,6 +18,7 @@ import { createRemoteJWKSet, jwtVerify, SignJWT } from 'jose';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
 import fs from 'node:fs';
+import { changes, makeOutbox } from './portal.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -91,6 +92,13 @@ function writeStore(data){
   const next = { version: cur.version + 1, data };
   fs.writeFileSync(DATA_FILE, JSON.stringify(next));
   return next.version;
+}
+
+// ── booking changes → portal → Zalo (wording and recipients are set on the portal) ──
+const outbox = makeOutbox({ file: join(DATA_DIR, 'outbox.json'), url: process.env.PORTAL_URL, key: process.env.NOTIFY_KEY });
+function announce(before, after, version, actor) {
+  try { outbox.add(changes(before, after, { version, actor, appUrl: APP_URL })); }
+  catch (e) { console.warn('[portal]', e.message); }          // the booking is already saved
 }
 
 // ── jti replay guard (single instance, 60s tickets → in-memory is enough) ──
@@ -312,7 +320,9 @@ app.put('/api/data', requireLogin, (req, res) => {
   if (baseVersion !== cur.version) {
     return res.status(409).json({ error: 'stale', ...view(cur, req.account) });
   }
-  const version = writeStore(accept(cur.data, data, req.account));
+  const next = accept(cur.data, data, req.account);
+  const version = writeStore(next);
+  announce(cur.data, next, version, req.account.name);
   res.json({ ok: true, version });
 });
 
@@ -351,6 +361,7 @@ async function handleCallback(kind, cfg, cq) {
   const who = (store.data[APPROVERS[kind]] || []).find((x) => String(x.id) === fromId);
   if (!who) return ack('권한 없음 / not authorized', true);
   const rsv = (store.data.reservations || []).find((x) => x.id === m[2]);
+  const was = { reservations: [{ ...rsv }] };
   if (!rsv) return ack('예약을 찾을 수 없음 / not found', true);
   if (kindOf(rsv) !== kind) return ack('이 봇의 예약이 아님 / wrong bot', true);
   if (rsv.status !== 'pending') return ack(`이미 처리됨 / already ${rsv.status}`, true);
@@ -361,7 +372,8 @@ async function handleCallback(kind, cfg, cq) {
   rsv.decidedAt = Date.now();
   if (m[1] === 'a') { rsv.approvals.fleet = true; rsv.status = 'confirmed'; rsv.confirmedBy = who.name || ''; }
   else { rsv.approvals.fleet = false; rsv.status = 'rejected'; rsv.rejectedBy = who.name || ''; }
-  writeStore(store.data);
+  const version = writeStore(store.data);
+  announce(was, { ...store.data, reservations: [rsv] }, version, who.name);
 
   await ack(m[1] === 'a' ? '✅ Confirmed' : '❌ Rejected');
   const msg = cq.message;
@@ -458,5 +470,6 @@ app.get('*', (req, res) => res.sendFile(join(__dirname, 'public', 'index.html'))
 
 app.listen(PORT, () => {
   console.log(`car-booking listening on :${PORT}  (sso=${SSO_ENABLED}, telegram=${TG_ENABLED}, truckBot=${!!TG.truck.token})`);
+  outbox.flush(); setInterval(outbox.flush, 30_000).unref();
   pollLoop('car'); pollLoop('truck'); // each no-op if that bot isn't configured
 });
